@@ -78,6 +78,8 @@ def cleanup_expired_shares():
                     expires_at = meta.get("x")
                     if expires_at and now > expires_at:
                         secure_delete(share_dir)
+                    elif meta.get("o") and meta.get("fa") and now > meta["fa"] + 1800:
+                        secure_delete(share_dir)  # one-time: 30min after first access
                 except: pass
         except: pass
         time.sleep(300)
@@ -233,6 +235,12 @@ def share_page(token):
             filename_display = fernet.decrypt(meta["n"].encode()).decode()
         except: pass
     expires_dt = datetime.fromtimestamp(expires_at).strftime("%Y-%m-%d %H:%M") if expires_at else None
+    # Record first access time for one-time shares (30-min auto-delete contingency)
+    if meta.get("o") and not meta.get("fa"):
+        meta["fa"] = time.time()
+        try:
+            with open(meta_path, "w") as mf: import json as _j; _j.dump(meta, mf)
+        except: pass
     with download_lock:
         busy = bool(active_download)
         if busy:
