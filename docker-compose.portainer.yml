@@ -1,0 +1,41 @@
+# FileShare - Portainer Stack File
+# Deploy via: Portainer > Stacks > Add Stack > Web editor
+# Set the environment variables in the "Environment variables" section below the editor
+
+services:
+  fileshare:
+    build:
+      context: https://github.com/OuiaOa/fileshare.git#main
+    container_name: fileshare
+    restart: unless-stopped
+    volumes:
+      # Map your desired upload folder on the host
+      - ${UPLOAD_HOST_PATH:-/opt/fileshare/uploads}:/uploads
+    environment:
+      - UPLOAD_FOLDER=/uploads
+      # Set UID/GID to match your host user for proper file permissions
+      # Run: id yourusername  to find your values. Use -1 to disable.
+      - CHOWN_UID=${CHOWN_UID:--1}
+      - CHOWN_GID=${CHOWN_GID:--1}
+    # Uncomment to expose port for nginx reverse proxy instead of Cloudflare tunnel:
+    # ports:
+    #   - "${HOST_PORT:-5000}:5000"
+
+# ============================================================
+# PORTAINER ENVIRONMENT VARIABLES
+# Add these in the Environment Variables section in Portainer:
+# ============================================================
+#
+#  UPLOAD_HOST_PATH   = /path/on/your/host/for/uploads
+#                       e.g. /mnt/media/uploads or /home/user/uploads
+#
+#  CHOWN_UID          = UID of the user who should own uploaded files
+#                       Run: id yourusername   to find this value
+#                       Use -1 to disable (default)
+#
+#  CHOWN_GID          = GID of the group who should own uploaded files
+#                       Use -1 to disable (default)
+#
+#  HOST_PORT          = Host port to expose (only if using nginx, optional)
+#                       e.g. 5000
+# ============================================================
