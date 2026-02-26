@@ -267,6 +267,34 @@ async function startShareUpload(){
   document.getElementById("shareClearBtn").className="clear-btn show";
 }
 
+async function uploadChunked(item, idx, mode, endpoint, fileSize, expiryHours, oneTime, onOverallProgress, uploadIdOverride, extraFields) {
+  const file=item.file;
+  const totalChunks=Math.max(1,Math.ceil(file.size/CHUNK_SIZE));
+  const uploadId=uploadIdOverride||"u"+Date.now()+Math.random().toString(36).substr(2,6);
+  let lastResult=null;
+  let bytesUploadedInFile=0;
+  for(let c=0;c<totalChunks;c++){
+    const start=c*CHUNK_SIZE, end=Math.min(start+CHUNK_SIZE,file.size);
+    const chunk=file.slice(start,end);
+    const fd=new FormData();
+    fd.append("chunk",chunk,file.name);
+    fd.append("upload_id",uploadId);
+    fd.append("chunk_index",c);
+    fd.append("total_chunks",totalChunks);
+    fd.append("filename",file.name);
+    fd.append("relative_path",item.relativePath||file.name);
+    if(fileSize!=null) fd.append("file_size",fileSize);
+    if(expiryHours!=null) fd.append("expiry_hours",expiryHours);
+    if(oneTime!=null) fd.append("one_time",oneTime);
+    if(extraFields){ for(const [k,v] of Object.entries(extraFields)) fd.append(k,v); }
+    lastResult=await sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,3,
+      (loaded)=>{ if(onOverallProgress) onOverallProgress(bytesUploadedInFile+loaded); }
+    );
+    bytesUploadedInFile+=(end-start);
+  }
+  return lastResult;
+}
+
 async function sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,retries=3,onChunkProgress){
   const progId=mode==="share"?"sfp"+idx:"fp"+idx;
   const statId=mode==="share"?"sfs"+idx:"fs"+idx;
