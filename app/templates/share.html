@@ -44,7 +44,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;bac
   </div>
   {% else %}
   {% if meta.c and meta.c > 1 and file_list %}
-  <a class="dl-btn all" href="/get/{{ token }}/download?k={{ key_param }}">&#11015; Download All Files</a>
+  <a class="dl-btn all" href="/get/{{ token }}/download?k={{ key_param }}">&#11015; Download All Files (ZIP)</a>
+  <div style="color:rgba(255,255,255,.35);font-size:12px;margin:-8px 0 8px;text-align:center;">&#128230; Multiple files are bundled into a single .zip archive</div>
   <div class=divider></div>
   <div class=file-list>
     {% for fname in file_list %}
