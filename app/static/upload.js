@@ -104,6 +104,17 @@ function hideOverall(delay){
     if(el){el.className="overall-progress";el.style.borderColor="";}
   },delay);
 }
+function showShareOverall(label,pct){
+  var el=document.getElementById("shareOverallProgress"); if(!el)return;
+  el.className="overall-progress show";
+  document.getElementById("shareOverallLabel").textContent=label;
+  document.getElementById("shareOverallPct").textContent=pct+"%";
+  document.getElementById("shareOverallFill").style.width=pct+"%";
+}
+function hideShareOverall(){
+  var el=document.getElementById("shareOverallProgress"); if(el) el.className="overall-progress";
+}
+
 async function startUpload(){
   if(!uploadFiles.length||uploadUploading)return;
   uploadUploading=true;
