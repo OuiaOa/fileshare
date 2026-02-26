@@ -80,6 +80,8 @@ def cleanup_expired_shares():
                         secure_delete(share_dir)
                     elif meta.get("o") and meta.get("fa") and now > meta["fa"] + 1800:
                         secure_delete(share_dir)  # one-time: 30min after first access
+                    elif meta.get("o") and not meta.get("fa") and now > os.path.getmtime(meta_path) + 86400:
+                        secure_delete(share_dir)  # one-time: never accessed, delete after 24hrs
                 except: pass
         except: pass
         time.sleep(300)
