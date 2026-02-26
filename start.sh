@@ -4,9 +4,9 @@ set -e
 PROJECT_DIR="/a0/usr/projects/file_transfer_tool"
 APP_DIR="$PROJECT_DIR/app"
 LOG_DIR="$PROJECT_DIR/logs"
-UPLOAD_DIR="${UPLOAD_FOLDER:-/vmdata/Uploads}"
-CHOWN_UID="${CHOWN_UID:-1000}"
-CHOWN_GID="${CHOWN_GID:-1000}"
+UPLOAD_DIR="${UPLOAD_FOLDER:-./uploads}"
+CHOWN_UID="${CHOWN_UID:--1}"
+CHOWN_GID="${CHOWN_GID:--1}"
 
 mkdir -p "$LOG_DIR" "$UPLOAD_DIR"
 
