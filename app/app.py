@@ -197,6 +197,7 @@ def share_page(token):
             eta_mins = None
     return render_template("share.html", meta=meta, busy=busy, eta_mins=eta_mins,
                            human_size=human_size, expires_dt=expires_dt,
+                           expires_ts=expires_at,
                            filename_display=filename_display, token=token, key_param=key_b64)
 
 @app.route("/get/<token>/download")
@@ -248,7 +249,8 @@ def share_download(token):
                     if expected - elapsed > 0: time.sleep(expected - elapsed)
         finally:
             with download_lock: active_download.pop(dl_id, None)
-            secure_delete(share_dir)
+            if meta.get("o", False):  # only delete immediately if one-time
+                secure_delete(share_dir)
     return Response(stream_with_context(generate()),
         mimetype="application/octet-stream",
         headers={
