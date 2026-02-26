@@ -199,13 +199,14 @@ def share_finalize():
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
                 for safe_name, src_path in assembled:
                     zf.write(src_path, safe_name)
-            display_label = f"{file_count} files (archive.zip)"
+            display_label = "shared_files.zip"
             enc_name   = fernet.encrypt(display_label.encode()).decode()
             total_size = os.path.getsize(zip_path)
             encrypt_file_to_path(zip_path, enc_path, fernet)
         secure_delete(batch_dir)
         expires_at = (time.time() + expiry_hours * 3600) if not one_time else None
-        meta = {"n": enc_name, "s": total_size, "x": expires_at, "o": one_time, "c": file_count}
+        enc_files = [fernet.encrypt(fn.encode()).decode() for fn, _ in assembled]
+        meta = {"n": enc_name, "s": total_size, "x": expires_at, "o": one_time, "c": file_count, "fs": enc_files}
         with open(os.path.join(share_dir, "m"), "w") as f: json.dump(meta, f)
         return jsonify({"status": "complete", "token": token, "key": key_b64,
                         "size_human": human_size(total_size), "expiry_hours": expiry_hours,
@@ -243,9 +244,19 @@ def share_page(token):
             eta_mins  = max(1, round(eta_secs / 60))
         else:
             eta_mins = None
+    # Decrypt file list if available
+    file_list = []
+    if key_b64 and meta.get("fs"):
+        try:
+            raw_key2 = b64lib.urlsafe_b64decode(key_b64.encode())
+            fernet2  = Fernet(raw_key2)
+            file_list = [fernet2.decrypt(fn.encode()).decode() for fn in meta["fs"]]
+        except: pass
     return render_template("share.html", meta=meta, busy=busy, eta_mins=eta_mins,
                            human_size=human_size, expires_dt=expires_dt,
-                           filename_display=filename_display, token=token, key_param=key_b64)
+                           expires_ts=meta.get("x"),
+                           filename_display=filename_display, token=token, key_param=key_b64,
+                           file_list=file_list)
 
 @app.route("/get/<token>/download")
 def share_download(token):
@@ -306,6 +317,54 @@ def share_download(token):
             "X-Accel-Buffering": "no"
         }
     )
+
+
+@app.route("/get/<token>/file/<path:filename>")
+def share_download_file(token, filename):
+    key_b64   = request.args.get("k", "")
+    share_dir = os.path.join(SHARE_FOLDER, token)
+    meta_path = os.path.join(share_dir, "m")
+    if not os.path.exists(meta_path):
+        return render_template("gone.html", reason="notfound"), 404
+    with open(meta_path) as f: meta = json.load(f)
+    expires_at = meta.get("x")
+    if expires_at and time.time() > expires_at:
+        secure_delete(share_dir)
+        return render_template("gone.html", reason="expired"), 410
+    if not key_b64:
+        return "Missing key", 400
+    try:
+        raw_key = b64lib.urlsafe_b64decode(key_b64.encode())
+        fernet  = Fernet(raw_key)
+    except Exception:
+        return "Invalid key", 400
+    enc_path = os.path.join(share_dir, "f")
+    if not os.path.exists(enc_path):
+        return render_template("gone.html", reason="notfound"), 404
+    import io as _io
+    def gen_single_file():
+        buf = _io.BytesIO()
+        with open(enc_path, "rb") as ef:
+            while True:
+                lb = ef.read(4)
+                if len(lb) < 4: break
+                block_len = int.from_bytes(lb, "big")
+                enc_block = ef.read(block_len)
+                if not enc_block: break
+                buf.write(fernet.decrypt(enc_block))
+        buf.seek(0)
+        with zipfile.ZipFile(buf, "r") as zf:
+            with zf.open(filename) as zf_file:
+                while True:
+                    chunk = zf_file.read(65536)
+                    if not chunk: break
+                    yield chunk
+    safe_name = os.path.basename(filename)
+    return Response(stream_with_context(gen_single_file()),
+        mimetype="application/octet-stream",
+        headers={"Content-Disposition": "attachment; filename=" + chr(34) + safe_name + chr(34)}
+    )
+
 
 @app.route("/health")
 def health():

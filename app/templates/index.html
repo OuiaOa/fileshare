@@ -155,17 +155,17 @@ h2{color:#fff;font-size:20px;font-weight:700;text-align:center;margin-bottom:6px
     </select>
   </div>
   <div class=limit-note>&#9888; 5 GB max &nbsp;&bull;&nbsp; 10 Mbps download speed &nbsp;&bull;&nbsp; Encrypted at rest &nbsp;&bull;&nbsp; No logs kept</div>
+  <div class="overall-progress" id=shareOverallProgress style="border-color:rgba(16,185,129,.3)">
+    <div class=overall-progress-header>
+      <span class=overall-progress-label id=shareOverallLabel>Uploading...</span>
+      <span class=overall-progress-pct id=shareOverallPct>0%</span>
+    </div>
   <div class=file-list id=shareFileList></div>
   <div class=summary id=shareSummary></div>
   <div class=actions>
     <button class="upload-btn share" id=shareUploadBtn onclick=startShareUpload()>&#11014; Upload &amp; Get Link</button>
     <button class=clear-btn id=shareClearBtn onclick=shareClearAll()>&#10005; Clear</button>
   </div>
-  <div class="overall-progress" id=shareOverallProgress style="border-color:rgba(16,185,129,.3)">
-    <div class=overall-progress-header>
-      <span class=overall-progress-label id=shareOverallLabel>Uploading...</span>
-      <span class=overall-progress-pct id=shareOverallPct>0%</span>
-    </div>
     <div class=overall-progress-bar><div class=overall-progress-fill id=shareOverallFill style="background:linear-gradient(90deg,#10b981,#059669)"></div></div>
   </div>
   <div class=result-msg id=shareResult></div>

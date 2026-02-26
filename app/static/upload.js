@@ -346,3 +346,12 @@ async function sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,retrie
     }
   }
 }
+
+function copyShareLink(){
+  const inp=document.getElementById('shareLinkInput');
+  if(!inp||!inp.value)return;
+  navigator.clipboard.writeText(inp.value).then(function(){
+    const btns=document.querySelectorAll('.copy-btn');
+    btns.forEach(function(btn){ const o=btn.textContent; btn.textContent='✅ Copied!'; setTimeout(function(){btn.textContent=o;},1500); });
+  }).catch(function(){ inp.select(); document.execCommand('copy'); });
+}

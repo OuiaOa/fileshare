@@ -1,32 +1,41 @@
 <!DOCTYPE html>
 <html lang=en><head>
 <meta charset=UTF-8><meta name=viewport content="width=device-width,initial-scale=1.0">
-<title>Download File</title>
+<title>Download Files</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:linear-gradient(135deg,#0f0c29,#302b63,#24243e);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-.card{background:rgba(255,255,255,.05);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:40px;width:100%;max-width:480px;text-align:center;box-shadow:0 32px 64px rgba(0,0,0,.4)}
+.card{background:rgba(255,255,255,.05);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:40px;width:100%;max-width:520px;text-align:center;box-shadow:0 32px 64px rgba(0,0,0,.4)}
 .icon{font-size:56px;margin-bottom:16px}
-.filename{color:#fff;font-size:22px;font-weight:700;margin-bottom:8px;word-break:break-all}
+.title{color:#fff;font-size:22px;font-weight:700;margin-bottom:6px;word-break:break-all}
 .filesize{color:rgba(255,255,255,.4);font-size:14px;margin-bottom:20px}
 .expiry{font-size:13px;font-weight:600;padding:8px 16px;border-radius:20px;display:inline-block;margin-bottom:24px}
 .expiry.onetime{background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.3);color:#fbbf24}
 .expiry.timed{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.3);color:#34d399}
-.dl-btn{display:inline-block;padding:16px 40px;background:linear-gradient(135deg,#10b981,#059669);color:#fff;text-decoration:none;border-radius:14px;font-size:16px;font-weight:700;transition:all .3s}
+.dl-btn{display:inline-block;padding:14px 32px;background:linear-gradient(135deg,#10b981,#059669);color:#fff;text-decoration:none;border-radius:12px;font-size:15px;font-weight:700;transition:all .3s;margin:4px}
 .dl-btn:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(16,185,129,.4)}
+.dl-btn.all{background:linear-gradient(135deg,#6366f1,#4f46e5);padding:16px 40px;font-size:16px;display:block;margin:16px 0 8px}
+.dl-btn.all:hover{box-shadow:0 8px 24px rgba(99,102,241,.4)}
+.file-list{margin:16px 0;text-align:left}
+.file-item{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:10px;margin-bottom:8px}
+.file-name{color:rgba(255,255,255,.8);font-size:13px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:10px}
+.file-dl{display:inline-block;padding:6px 14px;background:rgba(16,185,129,.15);border:1px solid rgba(16,185,129,.3);color:#34d399;text-decoration:none;border-radius:8px;font-size:12px;font-weight:600;white-space:nowrap;transition:all .2s}
+.file-dl:hover{background:rgba(16,185,129,.3)}
 .busy-box{background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.3);border-radius:14px;padding:20px;margin-bottom:24px}
 .busy-title{color:#fbbf24;font-size:16px;font-weight:700;margin-bottom:8px}
 .busy-msg{color:rgba(255,255,255,.6);font-size:14px}
 .note{color:rgba(255,255,255,.25);font-size:12px;margin-top:20px}
+.divider{height:1px;background:rgba(255,255,255,.1);margin:16px 0}
 </style></head><body>
 <div class=card>
-  <div class=icon>&#128274;</div>
-  <div class=filename>{{ filename_display }}</div>
-  <div class=filesize>{{ human_size(meta.s) }}</div>
+  <div class=icon>{% if meta.c and meta.c > 1 %}&#128193;{% else %}&#128274;{% endif %}</div>
+  <div class=title>{% if meta.c and meta.c > 1 %}{{ meta.c }} files shared{% else %}{{ filename_display }}{% endif %}</div>
+  <div class=filesize>{{ human_size(meta.s) }}{% if meta.c and meta.c > 1 %} total{% endif %}</div>
   {% if meta.o %}
   <div class="expiry onetime">&#128293; One-time link &mdash; deletes after download</div>
-  {% elif expires_dt %}
-  <div class="expiry timed">&#9201; Expires: {{ expires_dt }}</div>
+  {% elif expires_ts %}
+  <div class="expiry timed">&#9201; Expires: <span id=expiryDisplay>{{ expires_dt }}</span></div>
+  <script>(function(){var ts={{ expires_ts }};if(ts){var d=new Date(ts*1000);document.getElementById('expiryDisplay').textContent=d.toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});}})();</script>
   {% endif %}
   {% if busy %}
   <div class=busy-box>
@@ -34,7 +43,20 @@ body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;bac
     <div class=busy-msg>Another download is active. Please try again in about <strong>{{ eta_mins }} minute{{ 's' if eta_mins != 1 else '' }}</strong>.</div>
   </div>
   {% else %}
-  <a class=dl-btn href="/get/{{ token }}/download?k={{ key_param }}">&#11015; Download File</a>
+  {% if meta.c and meta.c > 1 and file_list %}
+  <a class="dl-btn all" href="/get/{{ token }}/download?k={{ key_param }}">&#11015; Download All Files</a>
+  <div class=divider></div>
+  <div class=file-list>
+    {% for fname in file_list %}
+    <div class=file-item>
+      <span class=file-name>&#128196; {{ fname }}</span>
+      <a class=file-dl href="/get/{{ token }}/file/{{ fname }}?k={{ key_param }}">&#11015; Download</a>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <a class="dl-btn" href="/get/{{ token }}/download?k={{ key_param }}">&#11015; Download File</a>
   {% endif %}
-  <div class=note>&#128274; File is encrypted &mdash; only this link can decrypt it.<br>Permanently deleted after download.</div>
+  {% endif %}
+  <div class=note>&#128274; Encrypted &mdash; only this link can decrypt it.{% if not meta.o %}<br>File{{ 's' if meta.c and meta.c > 1 else '' }} deleted after expiry.{% else %}<br>Permanently deleted after download.{% endif %}</div>
 </div></body></html>
