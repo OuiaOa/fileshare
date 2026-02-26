@@ -1,6 +1,6 @@
 const CHUNK_SIZE = 10*1024*1024;
 let uploadFiles = [];
-let shareFile = null;
+let shareFiles = [];
 let uploadUploading = false;
 let shareUploading = false;
 
@@ -21,11 +21,11 @@ function setupDrop(zoneId, handler) {
   z.addEventListener("drop", async e => { e.preventDefault(); z.classList.remove("drag-over"); await handler(e.dataTransfer); });
 }
 setupDrop("uploadDrop", async dt => { if (uploadUploading) return; const files = await collectFromDT(dt); uploadAddFiles(files); });
-setupDrop("shareDrop",  async dt => { if (shareUploading) return; const files = await collectFromDT(dt); if (files.length>0) shareSetFile(files[0]); });
+setupDrop("shareDrop",  async dt => { if (shareUploading) return; const files = await collectFromDT(dt); if (files.length>0) shareAddFiles(files); });
 
 document.getElementById("fileInput").addEventListener("change", function() { uploadAddFiles(Array.from(this.files).map(f=>({file:f,relativePath:f.name}))); this.value=""; });
 document.getElementById("folderInput").addEventListener("change", function() { uploadAddFiles(Array.from(this.files).map(f=>({file:f,relativePath:f.webkitRelativePath||f.name}))); this.value=""; });
-document.getElementById("shareFileInput").addEventListener("change", function() { if(this.files[0]) shareSetFile({file:this.files[0],relativePath:this.files[0].name}); this.value=""; });
+document.getElementById("shareFileInput").addEventListener("change", function() { if(this.files.length) shareAddFiles(Array.from(this.files)); this.value=""; });
 
 async function collectFromDT(dt) {
   const items = dt.items ? Array.from(dt.items) : null;
@@ -146,73 +146,129 @@ async function startUpload(){
   }
 }
 
-function shareSetFile(item){
-  if(item.file.size>5*1024*1024*1024){
-    const r=document.getElementById("shareResult");
-    r.className="result-msg error";
-    r.textContent="\u274c File too large! Max 5 GB: "+humanSize(item.file.size); return;
+function shareAddFiles(fileItems){
+  const r=document.getElementById("shareResult");
+  let added=0;
+  for(const item of fileItems){
+    const f=item.file||item;
+    const rp=item.relativePath||f.name;
+    if(f.size>5*1024*1024*1024){ r.className="result-msg error"; r.textContent="❌ "+f.name+" exceeds 5 GB, skipped."; continue; }
+    shareFiles.push({file:f,relativePath:rp,status:"pending",progress:0}); added++;
   }
-  shareFile={...item,status:"pending",progress:0};
-  shareRenderFile();
-  document.getElementById("shareResult").className="result-msg";
-  document.getElementById("shareLinkBox").className="share-link-box";
+  if(added) r.className="result-msg";
+  shareRender();
 }
-
-function shareRenderFile(){
+function shareSetFile(item){ shareAddFiles([item]); }
+function shareRender(){
   const el=document.getElementById("shareFileList"); el.innerHTML="";
-  if(!shareFile){
+  if(!shareFiles.length){
     document.getElementById("shareSummary").textContent="";
     document.getElementById("shareUploadBtn").className="upload-btn share";
     document.getElementById("shareClearBtn").className="clear-btn"; return;
   }
-  const sc={pending:"s-pending",uploading:"s-uploading-s",done:"s-done",error:"s-error"}[shareFile.status];
-  const st={pending:"Ready",uploading:shareFile.progress+"%",done:"Done",error:"Failed"}[shareFile.status];
-  const d=document.createElement("div"); d.className="file-item";
-  d.innerHTML="<div class=\"file-icon\">"+getIcon(shareFile.file.name)+"</div>"
-    +"<div class=\"file-info\"><div class=\"file-name\">"+shareFile.file.name+"</div>"
-    +"<div class=\"file-sz\">"+humanSize(shareFile.file.size)+"</div>"
-    +"<div class=\"progress-bar\"><div class=\"progress-fill pf-share\" id=\"sfp\" style=\"width:"+shareFile.progress+"%\"></div></div></div>"
-    +"<span class=\"file-status "+sc+"\" id=\"sfs\">"+st+"</span>"
-    +(!shareUploading?"<button class=\"remove-btn\" onclick=\"shareClearAll()\">&#x2715;</button>":"");
-  el.appendChild(d);
-  document.getElementById("shareSummary").textContent=humanSize(shareFile.file.size);
-  document.getElementById("shareUploadBtn").className="upload-btn share"+(shareFile&&!shareUploading?" show":"");
-  document.getElementById("shareClearBtn").className="clear-btn"+(shareFile&&!shareUploading?" show":"");
+  let totalSize=0;
+  shareFiles.forEach((item,i)=>{
+    totalSize+=item.file.size;
+    const sc={pending:"s-pending",uploading:"s-uploading-s",done:"s-done",error:"s-error"}[item.status]||"s-pending";
+    const st={pending:"Ready",uploading:item.progress+"%",done:"Done",error:"Failed"}[item.status]||"Ready";
+    const d=document.createElement("div"); d.className="file-item";
+    d.innerHTML="<div class=\"file-icon\">"+getIcon(item.file.name)+"</div>"
+      +"<div class=\"file-info\"><div class=\"file-name\">"+item.file.name+"</div>"
+      +"<div class=\"file-sz\">"+humanSize(item.file.size)+"</div>"
+      +"<div class=\"progress-bar\"><div class=\"progress-fill pf-share\" id=\"sfp"+i+"\" style=\"width:"+item.progress+"%\"></div></div></div>"
+      +"<span class=\"file-status "+sc+"\" id=\"sfs"+i+"\">"+st+"</span>"
+      +(!shareUploading?"<button class=\"remove-btn\" onclick=\"shareRemove("+i+")\">&times;</button>":"");
+    el.appendChild(d);
+  });
+  document.getElementById("shareSummary").textContent=shareFiles.length+" file"+(shareFiles.length!==1?"s":"")+" — "+humanSize(totalSize);
+  const show=shareFiles.length>0&&!shareUploading;
+  document.getElementById("shareUploadBtn").className="upload-btn share"+(show?" show":"");
+  document.getElementById("shareClearBtn").className="clear-btn"+(show?" show":"");
 }
+function shareRenderFile(){ shareRender(); }
+function shareRemove(i){ if(shareUploading)return; shareFiles.splice(i,1); shareRender(); }
 
-function shareClearAll(){if(shareUploading)return;shareFile=null;shareRenderFile();document.getElementById("shareResult").className="result-msg";document.getElementById("shareLinkBox").className="share-link-box";}
+function shareClearAll(){if(shareUploading)return;shareFiles=[];shareRender();document.getElementById("shareResult").className="result-msg";document.getElementById("shareLinkBox").className="share-link-box";}
 async function startShareUpload(){
-  if(!shareFile||shareUploading)return;
+  if(!shareFiles.length||shareUploading)return;
   shareUploading=true;
   const btn=document.getElementById("shareUploadBtn");
   btn.disabled=true; btn.textContent="Uploading...";
   document.getElementById("shareResult").className="result-msg";
   document.getElementById("shareClearBtn").className="clear-btn";
+  // Clear previous links
+  const linksBox=document.getElementById("shareLinkBox");
+  linksBox.className="share-link-box";
+  const container=document.getElementById("shareLinksContainer");
+  if(container) container.innerHTML="";
   const expiryVal=document.getElementById("expirySelect").value;
   const oneTime=expiryVal==="0"?"1":"0";
-  shareFile.status="uploading"; shareRenderFile();
-  try{
-    const result=await uploadChunked(shareFile,0,"share","/share/upload/chunk",shareFile.file.size,expiryVal,oneTime);
-    shareFile.status="done"; shareFile.progress=100; shareRenderFile();
-    const url=window.location.origin+"/get/"+result.token+"?k="+result.key;
-    document.getElementById("shareLinkInput").value=url;
-    document.getElementById("shareLinkBox").className="share-link-box show";
-    const expiryLabel=expiryVal==="0"?"One-time link (deletes after download)":
-      expiryVal==="1"?"Expires in 1 hour":
-      expiryVal==="6"?"Expires in 6 hours":
-      expiryVal==="12"?"Expires in 12 hours":
-      expiryVal==="24"?"Expires in 24 hours":
-      expiryVal==="48"?"Expires in 2 days":
-      expiryVal==="72"?"Expires in 3 days":"Expires in 7 days";
-    document.getElementById("shareExpiryNote").textContent="\u23F1 "+expiryLabel;
-    document.getElementById("shareResult").className="result-msg success";
-    document.getElementById("shareResult").textContent="\u2705 Upload complete! Copy the link below.";
-  }catch(e){
-    shareFile.status="error"; shareRenderFile();
-    document.getElementById("shareResult").className="result-msg error";
-    document.getElementById("shareResult").textContent="\u274c Upload failed: "+e.message;
+  const expiryLabels={"0":"⏱ One-time (deletes after download)","1":"⏱ Expires in 1 hour",
+    "6":"⏱ Expires in 6 hours","12":"⏱ Expires in 12 hours","24":"⏱ Expires in 24 hours",
+    "48":"⏱ Expires in 2 days","72":"⏱ Expires in 3 days","168":"⏱ Expires in 7 days"};
+  const expiryLabel=expiryLabels[expiryVal]||"⏱ Link expires";
+  // Overall progress
+  const pending=shareFiles.filter(f=>f.status!=="done");
+  const totalBytes=pending.reduce((s,f)=>s+f.file.size,0);
+  let doneBytes=0;
+  const totalFiles=pending.length;
+  let fileNum=0, ok=0, err=0;
+  for(let i=0;i<shareFiles.length;i++){
+    const item=shareFiles[i];
+    if(item.status==="done")continue;
+    fileNum++;
+    item.status="uploading"; shareRender();
+    showShareOverall(fileNum,totalFiles,totalBytes>0?Math.round(doneBytes/totalBytes*100):0);
+    const bytesBefore=doneBytes;
+    try{
+      const result=await uploadChunked(item,i,"share","/share/upload/chunk",item.file.size,expiryVal,oneTime,
+        loaded=>{ showShareOverall(fileNum,totalFiles,totalBytes>0?Math.round((bytesBefore+loaded)/totalBytes*100):0); }
+      );
+      doneBytes=bytesBefore+item.file.size;
+      item.status="done"; item.progress=100; shareRender();
+      ok++;
+      const url=window.location.origin+"/get/"+result.token+"?k="+result.key;
+      // Add link to container
+      if(container){
+        const div=document.createElement("div"); div.className="share-link-item";
+        const fname=document.createElement("div"); fname.className="share-link-filename";
+        fname.textContent="📄 "+item.file.name;
+        const inp=document.createElement("input"); inp.type="text"; inp.readOnly=true; inp.value=url;
+        const copyBtn=document.createElement("button"); copyBtn.className="copy-btn";
+        copyBtn.textContent="📋 Copy";
+        copyBtn.onclick=(function(u,b){return function(){navigator.clipboard.writeText(u).then(()=>{b.textContent="✅ Copied";setTimeout(()=>{b.textContent="📋 Copy"},1500)});}})(url,copyBtn);
+        const row=document.createElement("div"); row.className="share-link-row-item";
+        row.appendChild(inp); row.appendChild(copyBtn);
+        div.appendChild(fname); div.appendChild(row);
+        container.appendChild(div);
+        linksBox.className="share-link-box show";
+      } else {
+        // fallback: single link input
+        document.getElementById("shareLinkInput").value=url;
+        linksBox.className="share-link-box show";
+      }
+    }catch(e){
+      item.status="error"; shareRender(); err++;
+    }
   }
-  shareUploading=false; btn.disabled=false; btn.textContent="\u2b06 Upload & Get Link";
+  showShareOverall(totalFiles,totalFiles,100);
+  shareUploading=false; btn.disabled=false; btn.textContent="⬆ Upload & Get Links";
+  document.getElementById("shareClearBtn").className="clear-btn show";
+  document.getElementById("shareExpiryNote").textContent=expiryLabel;
+  const res=document.getElementById("shareResult");
+  if(err===0){res.className="result-msg success";res.textContent="✅ "+ok+" file"+(ok!==1?"s":"")+" uploaded! Links ready.";}
+  else{res.className="result-msg error";res.textContent="⚠️ "+ok+" uploaded, "+err+" failed.";}
+  setTimeout(()=>hideShareOverall(),4000);
+}
+function showShareOverall(fileNum,total,pct){
+  const el=document.getElementById("shareOverallProgress"); if(!el)return;
+  el.className="overall-progress show";
+  document.getElementById("shareOverallLabel").textContent="Uploading file "+fileNum+" of "+total+" — "+pct+"%";
+  document.getElementById("shareOverallPct").textContent=pct+"%";
+  document.getElementById("shareOverallFill").style.width=pct+"%";
+}
+function hideShareOverall(){
+  const el=document.getElementById("shareOverallProgress"); if(el) el.className="overall-progress";
 }
 
 async function copyShareLink(){
@@ -251,8 +307,8 @@ async function uploadChunked(item, idx, mode, endpoint, fileSize, expiryHours, o
 }
 
 async function sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,retries=3,onChunkProgress){
-  const progId=mode==="share"?"sfp":"fp"+idx;
-  const statId=mode==="share"?"sfs":"fs"+idx;
+  const progId=mode==="share"?"sfp"+idx:"fp"+idx;
+  const statId=mode==="share"?"sfs"+idx:"fs"+idx;
   for(let attempt=0;attempt<retries;attempt++){
     try{
       const result=await new Promise((resolve,reject)=>{
