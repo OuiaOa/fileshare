@@ -25,18 +25,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;bac
   <div class=filesize>{{ human_size(meta.s) }}</div>
   {% if meta.o %}
   <div class="expiry onetime">&#128293; One-time link &mdash; deletes after download</div>
-  {% elif expires_ts %}
-  <div class="expiry timed">&#9201; Expires: <span id="expiryDisplay">{{ expires_dt }}</span></div>
-  <script>
-  (function(){
-    var ts = {{ expires_ts }};
-    if(ts){
-      var d = new Date(ts * 1000);
-      var opts = {year:'numeric',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'};
-      document.getElementById('expiryDisplay').textContent = d.toLocaleString(undefined, opts);
-    }
-  })();
-  </script>
+  {% elif expires_dt %}
+  <div class="expiry timed">&#9201; Expires: {{ expires_dt }}</div>
   {% endif %}
   {% if busy %}
   <div class=busy-box>
