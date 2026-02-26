@@ -114,9 +114,7 @@ def upload_chunk():
             chown_if_configured(dest_dir)
         else:
             dest_dir = UPLOAD_FOLDER
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        name, ext = os.path.splitext(safe_name)
-        final_path = os.path.join(dest_dir, f"{name}_{ts}{ext}" if name else f"file_{ts}")
+        final_path = os.path.join(dest_dir, safe_name)
         assemble_chunks(chunk_dir, final_path)
         chown_if_configured(final_path)
         sz = os.path.getsize(final_path)
