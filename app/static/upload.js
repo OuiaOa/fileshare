@@ -196,114 +196,75 @@ async function startShareUpload(){
   btn.disabled=true; btn.textContent="Uploading...";
   document.getElementById("shareResult").className="result-msg";
   document.getElementById("shareClearBtn").className="clear-btn";
-  // Clear previous links
-  const linksBox=document.getElementById("shareLinkBox");
-  linksBox.className="share-link-box";
-  const container=document.getElementById("shareLinksContainer");
-  if(container) container.innerHTML="";
+  document.getElementById("shareLinkBox").className="share-link-box";
   const expiryVal=document.getElementById("expirySelect").value;
   const oneTime=expiryVal==="0"?"1":"0";
   const expiryLabels={"0":"⏱ One-time (deletes after download)","1":"⏱ Expires in 1 hour",
     "6":"⏱ Expires in 6 hours","12":"⏱ Expires in 12 hours","24":"⏱ Expires in 24 hours",
     "48":"⏱ Expires in 2 days","72":"⏱ Expires in 3 days","168":"⏱ Expires in 7 days"};
   const expiryLabel=expiryLabels[expiryVal]||"⏱ Link expires";
-  // Overall progress
+  const batchId="b"+Date.now()+Math.random().toString(36).substr(2,6);
   const pending=shareFiles.filter(f=>f.status!=="done");
   const totalBytes=pending.reduce((s,f)=>s+f.file.size,0);
   let doneBytes=0;
   const totalFiles=pending.length;
   let fileNum=0, ok=0, err=0;
+  // Upload all files sequentially, 90% of progress
   for(let i=0;i<shareFiles.length;i++){
     const item=shareFiles[i];
     if(item.status==="done")continue;
     fileNum++;
     item.status="uploading"; shareRender();
-    showShareOverall(fileNum,totalFiles,totalBytes>0?Math.round(doneBytes/totalBytes*100):0);
+    showShareOverall("Uploading file "+fileNum+" of "+totalFiles+" — "+Math.round(doneBytes/Math.max(totalBytes,1)*90)+"%",
+      Math.round(doneBytes/Math.max(totalBytes,1)*90));
     const bytesBefore=doneBytes;
     try{
-      const result=await uploadChunked(item,i,"share","/share/upload/chunk",item.file.size,expiryVal,oneTime,
-        loaded=>{ showShareOverall(fileNum,totalFiles,totalBytes>0?Math.round((bytesBefore+loaded)/totalBytes*100):0); }
+      await uploadChunked(item,i,"share","/share/upload/chunk",item.file.size,expiryVal,oneTime,
+        loaded=>{ showShareOverall("Uploading file "+fileNum+" of "+totalFiles,
+          Math.round((bytesBefore+loaded)/Math.max(totalBytes,1)*90)); },
+        batchId,
+        {file_index: i}
       );
       doneBytes=bytesBefore+item.file.size;
       item.status="done"; item.progress=100; shareRender();
       ok++;
-      const url=window.location.origin+"/get/"+result.token+"?k="+result.key;
-      // Add link to container
-      if(container){
-        const div=document.createElement("div"); div.className="share-link-item";
-        const fname=document.createElement("div"); fname.className="share-link-filename";
-        fname.textContent="📄 "+item.file.name;
-        const inp=document.createElement("input"); inp.type="text"; inp.readOnly=true; inp.value=url;
-        const copyBtn=document.createElement("button"); copyBtn.className="copy-btn";
-        copyBtn.textContent="📋 Copy";
-        copyBtn.onclick=(function(u,b){return function(){navigator.clipboard.writeText(u).then(()=>{b.textContent="✅ Copied";setTimeout(()=>{b.textContent="📋 Copy"},1500)});}})(url,copyBtn);
-        const row=document.createElement("div"); row.className="share-link-row-item";
-        row.appendChild(inp); row.appendChild(copyBtn);
-        div.appendChild(fname); div.appendChild(row);
-        container.appendChild(div);
-        linksBox.className="share-link-box show";
-      } else {
-        // fallback: single link input
-        document.getElementById("shareLinkInput").value=url;
-        linksBox.className="share-link-box show";
-      }
     }catch(e){
       item.status="error"; shareRender(); err++;
     }
   }
-  showShareOverall(totalFiles,totalFiles,100);
-  shareUploading=false; btn.disabled=false; btn.textContent="⬆ Upload & Get Links";
-  document.getElementById("shareClearBtn").className="clear-btn show";
-  document.getElementById("shareExpiryNote").textContent=expiryLabel;
-  const res=document.getElementById("shareResult");
-  if(err===0){res.className="result-msg success";res.textContent="✅ "+ok+" file"+(ok!==1?"s":"")+" uploaded! Links ready.";}
-  else{res.className="result-msg error";res.textContent="⚠️ "+ok+" uploaded, "+err+" failed.";}
-  setTimeout(()=>hideShareOverall(),4000);
-}
-function showShareOverall(fileNum,total,pct){
-  const el=document.getElementById("shareOverallProgress"); if(!el)return;
-  el.className="overall-progress show";
-  document.getElementById("shareOverallLabel").textContent="Uploading file "+fileNum+" of "+total+" — "+pct+"%";
-  document.getElementById("shareOverallPct").textContent=pct+"%";
-  document.getElementById("shareOverallFill").style.width=pct+"%";
-}
-function hideShareOverall(){
-  const el=document.getElementById("shareOverallProgress"); if(el) el.className="overall-progress";
-}
-
-async function copyShareLink(){
-  const inp=document.getElementById("shareLinkInput");
-  try{ await navigator.clipboard.writeText(inp.value); }
-  catch(e){ inp.select(); document.execCommand("copy"); }
-  const btn=event.currentTarget; const orig=btn.textContent;
-  btn.textContent="\u2705 Copied!"; setTimeout(()=>btn.textContent=orig,2000);
-}
-
-async function uploadChunked(item, idx, mode, endpoint, fileSize, expiryHours, oneTime, onOverallProgress) {
-  const file=item.file;
-  const totalChunks=Math.max(1,Math.ceil(file.size/CHUNK_SIZE));
-  const uploadId="u"+Date.now()+Math.random().toString(36).substr(2,6);
-  let lastResult=null;
-  let bytesUploadedInFile=0;
-  for(let c=0;c<totalChunks;c++){
-    const start=c*CHUNK_SIZE, end=Math.min(start+CHUNK_SIZE,file.size);
-    const chunk=file.slice(start,end);
-    const fd=new FormData();
-    fd.append("chunk",chunk,file.name);
-    fd.append("upload_id",uploadId);
-    fd.append("chunk_index",c);
-    fd.append("total_chunks",totalChunks);
-    fd.append("filename",file.name);
-    fd.append("relative_path",item.relativePath);
-    if(fileSize) fd.append("file_size",fileSize);
-    if(expiryHours!==undefined) fd.append("expiry_hours",expiryHours);
-    if(oneTime!==undefined) fd.append("one_time",oneTime);
-    lastResult=await sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,3,
-      (loaded) => { if(onOverallProgress) onOverallProgress(bytesUploadedInFile + loaded); }
-    );
-    bytesUploadedInFile += (end - start);
+  if(err>0){
+    shareUploading=false; btn.disabled=false; btn.textContent="⬆ Upload & Get Link";
+    document.getElementById("shareClearBtn").className="clear-btn show";
+    document.getElementById("shareResult").className="result-msg error";
+    document.getElementById("shareResult").textContent="⚠️ "+ok+" uploaded, "+err+" failed.";
+    hideShareOverall();
+    return;
   }
-  return lastResult;
+  // Finalize: zip + encrypt, get single token
+  showShareOverall("Finalizing & encrypting...",92);
+  try{
+    const filenames=shareFiles.filter(f=>f.status==="done").map(f=>f.file.name);
+    const resp=await fetch("/share/finalize",{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({upload_id:batchId,filenames,expiry_hours:parseInt(expiryVal),one_time:oneTime==="1"})
+    });
+    const result=await resp.json();
+    if(!resp.ok||result.error) throw new Error(result.error||"Finalize failed");
+    showShareOverall("✅ Done!",100);
+    const url=window.location.origin+"/get/"+result.token+"?k="+result.key;
+    document.getElementById("shareLinkInput").value=url;
+    document.getElementById("shareLinkBox").className="share-link-box show";
+    document.getElementById("shareExpiryNote").textContent=expiryLabel;
+    document.getElementById("shareResult").className="result-msg success";
+    document.getElementById("shareResult").textContent="✅ "+ok+" file"+(ok!==1?"s":"")+" shared! Link ready.";
+  }catch(e){
+    document.getElementById("shareResult").className="result-msg error";
+    document.getElementById("shareResult").textContent="❌ Finalize failed: "+(e.message||e);
+  }
+  setTimeout(()=>hideShareOverall(),4000);
+  shareUploading=false; btn.disabled=false; btn.textContent="⬆ Upload & Get Link";
+  document.getElementById("shareClearBtn").className="clear-btn show";
 }
 
 async function sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,retries=3,onChunkProgress){

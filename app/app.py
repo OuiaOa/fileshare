@@ -1,4 +1,4 @@
-import os, json, shutil, threading, time, uuid
+import os, json, shutil, threading, time, uuid, zipfile
 import base64 as b64lib
 from pathlib import Path
 from datetime import datetime
@@ -55,6 +55,15 @@ def secure_delete(path):
         if os.path.isdir(path): shutil.rmtree(path, ignore_errors=True)
         elif os.path.exists(path): os.remove(path)
     except: pass
+
+
+def encrypt_file_to_path(src_path, dst_path, fernet):
+    with open(src_path, "rb") as src, open(dst_path, "wb") as dst:
+        while True:
+            block = src.read(ENC_CHUNK)
+            if not block: break
+            enc_block = fernet.encrypt(block)
+            dst.write(len(enc_block).to_bytes(4, "big") + enc_block)
 
 def cleanup_expired_shares():
     while True:
@@ -118,53 +127,92 @@ def upload_chunk():
 
 @app.route("/share/upload/chunk", methods=["POST"])
 def share_upload_chunk():
+    """Receive and assemble chunks for one file in a batch. Does NOT encrypt - /share/finalize does that."""
     try:
         upload_id         = request.form.get("upload_id")
         chunk_index       = int(request.form.get("chunk_index", 0))
         total_chunks      = int(request.form.get("total_chunks", 1))
         original_filename = request.form.get("filename", "file")
+        file_index        = int(request.form.get("file_index", 0))
         declared_size     = int(request.form.get("file_size", 0))
-        expiry_val        = request.form.get("expiry_hours", "24")
-        one_time          = request.form.get("one_time", "0") == "1" or expiry_val == "0"
-        expiry_hours      = 0 if one_time else max(1, min(168, int(expiry_val)))
         if declared_size > SHARE_MAX_BYTES:
             return jsonify({"error": f"File exceeds 5 GB limit ({human_size(declared_size)})"}), 413
         if not upload_id: return jsonify({"error": "Missing upload_id"}), 400
         chunk_data = request.files.get("chunk")
         if not chunk_data: return jsonify({"error": "No chunk data"}), 400
-        chunk_dir = os.path.join("/tmp/share_chunks", upload_id)
-        os.makedirs(chunk_dir, exist_ok=True)
-        chunk_data.save(os.path.join(chunk_dir, f"chunk_{chunk_index:06d}"))
-        received = len([f for f in os.listdir(chunk_dir) if f.startswith("chunk_")])
+        # Save chunks in per-file subdirectory: /tmp/share_chunks/{upload_id}/{file_index}/
+        file_chunk_dir = os.path.join("/tmp/share_chunks", upload_id, str(file_index))
+        os.makedirs(file_chunk_dir, exist_ok=True)
+        chunk_data.save(os.path.join(file_chunk_dir, f"chunk_{chunk_index:06d}"))
+        received = len([f for f in os.listdir(file_chunk_dir) if f.startswith("chunk_")])
         if received < total_chunks:
             return jsonify({"status": "chunk_received", "received": received, "total": total_chunks})
+        # All chunks received for this file - assemble it
         safe_name = secure_filename(original_filename) or "file"
-        tmp_plain = os.path.join("/tmp/share_chunks", f"{upload_id}_plain")
-        assemble_chunks(chunk_dir, tmp_plain)
+        batch_dir = os.path.join("/tmp/share_chunks", upload_id)
+        assembled_path = os.path.join(batch_dir, f"{file_index}__{safe_name}")
+        assemble_chunks(file_chunk_dir, assembled_path)
+        return jsonify({"status": "file_complete", "file_index": file_index})
+    except Exception:
+        logger.error("share_upload_chunk error", exc_info=True)
+        return jsonify({"error": "Upload failed"}), 500
+
+@app.route("/share/finalize", methods=["POST"])
+def share_finalize():
+    """After all files assembled, zip (if multi-file) and encrypt, return single share token."""
+    try:
+        data         = request.get_json(force=True)
+        upload_id    = data.get("upload_id")
+        filenames    = data.get("filenames", [])
+        expiry_val   = str(data.get("expiry_hours", "24"))
+        one_time     = data.get("one_time", False)
+        if isinstance(one_time, str): one_time = one_time in ("1", "true", "True")
+        if expiry_val == "0": one_time = True
+        expiry_hours = 0 if one_time else max(1, min(168, int(expiry_val)))
+        if not upload_id: return jsonify({"error": "Missing upload_id"}), 400
+        if not filenames: return jsonify({"error": "No filenames provided"}), 400
+        batch_dir = os.path.join("/tmp/share_chunks", upload_id)
+        if not os.path.isdir(batch_dir):
+            return jsonify({"error": "Upload session not found"}), 404
+        assembled = []
+        for i, fname in enumerate(filenames):
+            safe_name = secure_filename(fname) or f"file{i}"
+            path = os.path.join(batch_dir, f"{i}__{safe_name}")
+            if not os.path.exists(path):
+                return jsonify({"error": f"File {i} not found in upload session"}), 400
+            assembled.append((safe_name, path))
         fernet_key = Fernet.generate_key()
-        fernet    = Fernet(fernet_key)
-        key_b64   = b64lib.urlsafe_b64encode(fernet_key).decode()
-        enc_name  = fernet.encrypt(safe_name.encode()).decode()
-        token     = uuid.uuid4().hex
-        share_dir = os.path.join(SHARE_FOLDER, token)
+        fernet     = Fernet(fernet_key)
+        key_b64    = b64lib.urlsafe_b64encode(fernet_key).decode()
+        token      = uuid.uuid4().hex
+        share_dir  = os.path.join(SHARE_FOLDER, token)
         os.makedirs(share_dir, exist_ok=True)
-        enc_path  = os.path.join(share_dir, "f")
-        with open(tmp_plain, "rb") as src, open(enc_path, "wb") as dst:
-            while True:
-                block = src.read(ENC_CHUNK)
-                if not block: break
-                enc_block = fernet.encrypt(block)
-                dst.write(len(enc_block).to_bytes(4, "big") + enc_block)
-        sz = os.path.getsize(tmp_plain)
-        secure_delete(tmp_plain)
+        enc_path   = os.path.join(share_dir, "f")
+        file_count = len(assembled)
+        if file_count == 1:
+            safe_name, src_path = assembled[0]
+            enc_name   = fernet.encrypt(safe_name.encode()).decode()
+            total_size = os.path.getsize(src_path)
+            encrypt_file_to_path(src_path, enc_path, fernet)
+        else:
+            zip_path = os.path.join(batch_dir, "archive.zip")
+            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
+                for safe_name, src_path in assembled:
+                    zf.write(src_path, safe_name)
+            display_label = f"{file_count} files (archive.zip)"
+            enc_name   = fernet.encrypt(display_label.encode()).decode()
+            total_size = os.path.getsize(zip_path)
+            encrypt_file_to_path(zip_path, enc_path, fernet)
+        secure_delete(batch_dir)
         expires_at = (time.time() + expiry_hours * 3600) if not one_time else None
-        meta = {"n": enc_name, "s": sz, "x": expires_at, "o": one_time}
+        meta = {"n": enc_name, "s": total_size, "x": expires_at, "o": one_time, "c": file_count}
         with open(os.path.join(share_dir, "m"), "w") as f: json.dump(meta, f)
         return jsonify({"status": "complete", "token": token, "key": key_b64,
-                        "size_human": human_size(sz), "expiry_hours": expiry_hours, "one_time": one_time})
+                        "size_human": human_size(total_size), "expiry_hours": expiry_hours,
+                        "one_time": one_time})
     except Exception:
-        logger.error("share_upload error", exc_info=True)
-        return jsonify({"error": "Upload failed"}), 500
+        logger.error("share_finalize error", exc_info=True)
+        return jsonify({"error": "Finalize failed"}), 500
 
 @app.route("/get/<token>")
 def share_page(token):

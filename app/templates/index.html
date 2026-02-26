@@ -131,16 +131,16 @@ h2{color:#fff;font-size:20px;font-weight:700;text-align:center;margin-bottom:6px
 </div>
 <div class=panel id=sharePanel>
   <h2>&#128279; Share a File</h2>
-  <p class=subtitle>Upload once &mdash; get a secure encrypted link. File auto-deletes after download or expiry.</p>
+  <p class=subtitle>Upload files &mdash; get one secure encrypted link. Files auto-delete after download or expiry.</p>
   <div class="drop-zone share-dz" id=shareDrop>
     <div class=drop-icon>&#128228;</div>
     <div class=drop-text>Drop a file here to share</div>
-    <div class=drop-subtext>Single file &mdash; <span class=gs>max 5 GB</span></div>
+    <div class=drop-subtext>One or more files &mdash; <span class=gs>max 5 GB each</span></div>
     <div class=browse-btns>
       <button class="browse-btn share" onclick="document.getElementById(&#39;shareFileInput&#39;).click()">&#128196; Browse File</button>
     </div>
   </div>
-  <input type=file id=shareFileInput>
+  <input type=file id=shareFileInput multiple>
   <div class=expiry-row>
     <label>&#9201; Link expires:</label>
     <select id=expirySelect>
@@ -161,12 +161,22 @@ h2{color:#fff;font-size:20px;font-weight:700;text-align:center;margin-bottom:6px
     <button class="upload-btn share" id=shareUploadBtn onclick=startShareUpload()>&#11014; Upload &amp; Get Link</button>
     <button class=clear-btn id=shareClearBtn onclick=shareClearAll()>&#10005; Clear</button>
   </div>
+  <div class="overall-progress" id=shareOverallProgress style="border-color:rgba(16,185,129,.3)">
+    <div class=overall-progress-header>
+      <span class=overall-progress-label id=shareOverallLabel>Uploading...</span>
+      <span class=overall-progress-pct id=shareOverallPct>0%</span>
+    </div>
+    <div class=overall-progress-bar><div class=overall-progress-fill id=shareOverallFill style="background:linear-gradient(90deg,#10b981,#059669)"></div></div>
+  </div>
   <div class=result-msg id=shareResult></div>
   <div class="share-link-box" id=shareLinkBox>
-    <div class=share-link-title>&#127881; Your share links are ready!</div>
-    <div id=shareLinksContainer></div>
+    <div class=share-link-title>&#127881; Your secure link is ready!</div>
+    <div class=share-link-row>
+      <input class=share-link-input id=shareLinkInput type=text readonly>
+      <button class=copy-btn onclick=copyShareLink()>&#128203; Copy</button>
+    </div>
     <div class=share-expiry-note id=shareExpiryNote></div>
-    <div class=share-note>&#128274; Files are encrypted &mdash; only someone with the link can decrypt and download</div>
+    <div class=share-note>&#128274; Encrypted &mdash; only someone with the link can decrypt and download</div>
     <button class=share-again-btn onclick=shareClearAll()>&#43; Share More Files</button>
   </div>
 </div>
