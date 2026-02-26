@@ -88,6 +88,22 @@ function uploadRender(){
 
 function uploadRemove(i){if(uploadUploading)return;uploadFiles.splice(i,1);uploadRender();}
 function uploadClearAll(){if(uploadUploading)return;uploadFiles=[];uploadRender();document.getElementById("uploadResult").className="result-msg";}
+let _overallTotalBytes=0,_overallDoneBytes=0;
+function showOverall(label,pct,color){
+  const el=document.getElementById("overallProgress");
+  if(!el)return;
+  el.className="overall-progress show";
+  if(color) el.style.borderColor=color;
+  document.getElementById("overallLabel").textContent=label;
+  document.getElementById("overallPct").textContent=pct+"%";
+  document.getElementById("overallFill").style.width=pct+"%";
+}
+function hideOverall(delay){
+  setTimeout(()=>{
+    const el=document.getElementById("overallProgress");
+    if(el){el.className="overall-progress";el.style.borderColor="";}
+  },delay);
+}
 async function startUpload(){
   if(!uploadFiles.length||uploadUploading)return;
   uploadUploading=true;
@@ -95,20 +111,39 @@ async function startUpload(){
   btn.disabled=true; btn.textContent="Uploading...";
   document.getElementById("uploadResult").className="result-msg";
   document.getElementById("uploadClearBtn").className="clear-btn";
-  let ok=0,err=0;
+  const pending=uploadFiles.filter(f=>f.status!=="done");
+  _overallTotalBytes=pending.reduce((s,f)=>s+f.file.size,0);
+  _overallDoneBytes=0;
+  const totalFiles=pending.length;
+  let fileNum=0,ok=0,err=0;
   for(let i=0;i<uploadFiles.length;i++){
     const item=uploadFiles[i];
     if(item.status==="done"){ok++;continue;}
+    fileNum++;
     item.status="uploading"; uploadRender();
-    try{ await uploadChunked(item,i,"upload","/upload/chunk"); item.status="done"; item.progress=100; ok++; }
-    catch(e){ item.status="error"; err++; }
+    const bytesBefore=_overallDoneBytes;
+    showOverall(`Uploading file ${fileNum} of ${totalFiles}`,_overallTotalBytes>0?Math.round(_overallDoneBytes/_overallTotalBytes*100):0);
+    try{
+      await uploadChunked(item,i,"upload","/upload/chunk",null,null,null,
+        loaded=>{ showOverall(`Uploading file ${fileNum} of ${totalFiles}`,_overallTotalBytes>0?Math.round((bytesBefore+loaded)/_overallTotalBytes*100):0); }
+      );
+      _overallDoneBytes=bytesBefore+item.file.size;
+      item.status="done"; item.progress=100; ok++;
+    }catch(e){ item.status="error"; err++; }
     uploadRender();
   }
-  uploadUploading=false; btn.disabled=false; btn.textContent="\u2b06 Upload All";
+  uploadUploading=false; btn.disabled=false; btn.textContent="⬆ Upload All";
   document.getElementById("uploadClearBtn").className="clear-btn show";
   const res=document.getElementById("uploadResult");
-  if(err===0){res.className="result-msg success";res.textContent="\u2705 "+ok+" file"+(ok!==1?"s":"")+" uploaded successfully!";}
-  else{res.className="result-msg error";res.textContent="\u26a0\ufe0f "+ok+" uploaded, "+err+" failed.";  }
+  if(err===0){
+    res.className="result-msg success"; res.textContent="✅ "+ok+" file"+(ok!==1?"s":"")+" uploaded successfully!";
+    showOverall("✅ All files uploaded!",100,"rgba(34,197,94,.4)");
+    hideOverall(4000);
+  }else{
+    res.className="result-msg error"; res.textContent="⚠️ "+ok+" uploaded, "+err+" failed.";
+    showOverall(ok+" uploaded, "+err+" failed",Math.round(ok/totalFiles*100),"rgba(239,68,68,.4)");
+    hideOverall(6000);
+  }
 }
 
 function shareSetFile(item){
@@ -188,11 +223,12 @@ async function copyShareLink(){
   btn.textContent="\u2705 Copied!"; setTimeout(()=>btn.textContent=orig,2000);
 }
 
-async function uploadChunked(item, idx, mode, endpoint, fileSize, expiryHours, oneTime) {
+async function uploadChunked(item, idx, mode, endpoint, fileSize, expiryHours, oneTime, onOverallProgress) {
   const file=item.file;
   const totalChunks=Math.max(1,Math.ceil(file.size/CHUNK_SIZE));
   const uploadId="u"+Date.now()+Math.random().toString(36).substr(2,6);
   let lastResult=null;
+  let bytesUploadedInFile=0;
   for(let c=0;c<totalChunks;c++){
     const start=c*CHUNK_SIZE, end=Math.min(start+CHUNK_SIZE,file.size);
     const chunk=file.slice(start,end);
@@ -206,12 +242,15 @@ async function uploadChunked(item, idx, mode, endpoint, fileSize, expiryHours, o
     if(fileSize) fd.append("file_size",fileSize);
     if(expiryHours!==undefined) fd.append("expiry_hours",expiryHours);
     if(oneTime!==undefined) fd.append("one_time",oneTime);
-    lastResult=await sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint);
+    lastResult=await sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,3,
+      (loaded) => { if(onOverallProgress) onOverallProgress(bytesUploadedInFile + loaded); }
+    );
+    bytesUploadedInFile += (end - start);
   }
   return lastResult;
 }
 
-async function sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,retries=3){
+async function sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,retries=3,onChunkProgress){
   const progId=mode==="share"?"sfp":"fp"+idx;
   const statId=mode==="share"?"sfs":"fs"+idx;
   for(let attempt=0;attempt<retries;attempt++){
@@ -226,6 +265,7 @@ async function sendChunkWithRetry(fd,item,idx,c,totalChunks,mode,endpoint,retrie
             item.progress=p;
             const pg=document.getElementById(progId); if(pg) pg.style.width=p+"%";
             const st=document.getElementById(statId); if(st) st.textContent=p+"%";
+            if(onChunkProgress) onChunkProgress(e.loaded);
           }
         };
         xhr.onload=()=>{
