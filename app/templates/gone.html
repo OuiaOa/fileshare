@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang=en><head>
+<meta charset=UTF-8><meta name=viewport content="width=device-width,initial-scale=1.0">
+<title>File Unavailable</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;background:linear-gradient(135deg,#0f0c29,#302b63,#24243e);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+.card{background:rgba(255,255,255,.05);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:40px;width:100%;max-width:420px;text-align:center;box-shadow:0 32px 64px rgba(0,0,0,.4)}
+.icon{font-size:56px;margin-bottom:16px}
+.title{color:#fff;font-size:22px;font-weight:700;margin-bottom:12px}
+.msg{color:rgba(255,255,255,.5);font-size:14px;line-height:1.6}
+</style></head><body>
+<div class=card>
+  {% if reason == "expired" %}
+  <div class=icon>&#9201;</div>
+  <div class=title>Link Expired</div>
+  <div class=msg>This share link has expired and the file has been permanently deleted.</div>
+  {% else %}
+  <div class=icon>&#128683;</div>
+  <div class=title>File Not Found</div>
+  <div class=msg>This file has already been downloaded and deleted, or the link is invalid.</div>
+  {% endif %}
+</div></body></html>

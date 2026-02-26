@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+logs/
+uploads/
+*.log
+.env
+venv/
+.venv/
+*.pid
+gunicorn.ctl
+.a0proj/
+/app/__pycache__/
+logs/
+*.log

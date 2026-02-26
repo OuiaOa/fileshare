@@ -1,0 +1,266 @@
+import os, json, shutil, threading, time, uuid
+import base64 as b64lib
+from pathlib import Path
+from datetime import datetime
+from flask import Flask, request, jsonify, render_template, Response, stream_with_context
+from werkzeug.utils import secure_filename
+from cryptography.fernet import Fernet
+import logging
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = None
+
+UPLOAD_FOLDER    = os.environ.get("UPLOAD_FOLDER", "/uploads")
+SHARE_FOLDER     = os.environ.get("SHARE_FOLDER",  "/tmp/shares")
+CHOWN_UID        = int(os.environ.get("CHOWN_UID", "-1"))
+CHOWN_GID        = int(os.environ.get("CHOWN_GID", "-1"))
+SHARE_MAX_BYTES  = 5 * 1024 * 1024 * 1024
+SHARE_RATE_BYTES = 10 * 1_000_000 // 8
+STREAM_CHUNK     = 256 * 1024
+ENC_CHUNK        = 4 * 1024 * 1024
+
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+if CHOWN_UID >= 0 and CHOWN_GID >= 0:
+    try: os.chown(UPLOAD_FOLDER, CHOWN_UID, CHOWN_GID)
+    except: pass
+os.makedirs(SHARE_FOLDER, exist_ok=True)
+os.makedirs("/tmp/upload_chunks", exist_ok=True)
+os.makedirs("/tmp/share_chunks", exist_ok=True)
+
+logging.basicConfig(level=logging.ERROR)
+logger = logging.getLogger(__name__)
+download_lock = threading.Lock()
+active_download = {}
+def human_size(b):
+    for u in ["B","KB","MB","GB","TB"]:
+        if b < 1024: return f"{b:.1f} {u}"
+        b /= 1024
+    return f"{b:.1f} PB"
+
+def chown_if_configured(path):
+    if CHOWN_UID >= 0 and CHOWN_GID >= 0:
+        try: os.chown(path, CHOWN_UID, CHOWN_GID)
+        except: pass
+
+def assemble_chunks(chunk_dir, dest_path):
+    chunks = sorted([f for f in os.listdir(chunk_dir) if f.startswith("chunk_")])
+    with open(dest_path, "wb") as out:
+        for cf in chunks:
+            with open(os.path.join(chunk_dir, cf), "rb") as inp:
+                shutil.copyfileobj(inp, out)
+    shutil.rmtree(chunk_dir, ignore_errors=True)
+
+def secure_delete(path):
+    try:
+        if os.path.isdir(path): shutil.rmtree(path, ignore_errors=True)
+        elif os.path.exists(path): os.remove(path)
+    except: pass
+
+def cleanup_expired_shares():
+    while True:
+        try:
+            now = time.time()
+            for entry in os.listdir(SHARE_FOLDER):
+                share_dir = os.path.join(SHARE_FOLDER, entry)
+                meta_path = os.path.join(share_dir, "m")
+                if not os.path.isfile(meta_path): continue
+                try:
+                    with open(meta_path) as f: meta = json.load(f)
+                    expires_at = meta.get("x")
+                    if expires_at and now > expires_at:
+                        secure_delete(share_dir)
+                except: pass
+        except: pass
+        time.sleep(300)
+
+threading.Thread(target=cleanup_expired_shares, daemon=True).start()
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+@app.route("/upload/chunk", methods=["POST"])
+def upload_chunk():
+    try:
+        upload_id         = request.form.get("upload_id")
+        chunk_index       = int(request.form.get("chunk_index", 0))
+        total_chunks      = int(request.form.get("total_chunks", 1))
+        original_filename = request.form.get("filename", "upload")
+        relative_path     = request.form.get("relative_path", "")
+        if not upload_id: return jsonify({"error": "Missing upload_id"}), 400
+        chunk_data = request.files.get("chunk")
+        if not chunk_data: return jsonify({"error": "No chunk data"}), 400
+        chunk_dir = os.path.join("/tmp/upload_chunks", upload_id)
+        os.makedirs(chunk_dir, exist_ok=True)
+        chunk_data.save(os.path.join(chunk_dir, f"chunk_{chunk_index:06d}"))
+        received = len([f for f in os.listdir(chunk_dir) if f.startswith("chunk_")])
+        if received < total_chunks:
+            return jsonify({"status": "chunk_received", "received": received, "total": total_chunks})
+        safe_name = secure_filename(original_filename) or "upload"
+        if relative_path:
+            parts = [secure_filename(p) for p in Path(os.path.normpath(relative_path)).parent.parts
+                     if p not in ("",".","..")]
+            dest_dir = os.path.join(UPLOAD_FOLDER, *parts) if parts else UPLOAD_FOLDER
+            os.makedirs(dest_dir, exist_ok=True)
+            chown_if_configured(dest_dir)
+        else:
+            dest_dir = UPLOAD_FOLDER
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        name, ext = os.path.splitext(safe_name)
+        final_path = os.path.join(dest_dir, f"{name}_{ts}{ext}" if name else f"file_{ts}")
+        assemble_chunks(chunk_dir, final_path)
+        chown_if_configured(final_path)
+        sz = os.path.getsize(final_path)
+        return jsonify({"status": "complete", "size_human": human_size(sz)})
+    except Exception:
+        logger.error("upload_chunk error", exc_info=True)
+        return jsonify({"error": "Upload failed"}), 500
+
+@app.route("/share/upload/chunk", methods=["POST"])
+def share_upload_chunk():
+    try:
+        upload_id         = request.form.get("upload_id")
+        chunk_index       = int(request.form.get("chunk_index", 0))
+        total_chunks      = int(request.form.get("total_chunks", 1))
+        original_filename = request.form.get("filename", "file")
+        declared_size     = int(request.form.get("file_size", 0))
+        expiry_val        = request.form.get("expiry_hours", "24")
+        one_time          = request.form.get("one_time", "0") == "1" or expiry_val == "0"
+        expiry_hours      = 0 if one_time else max(1, min(168, int(expiry_val)))
+        if declared_size > SHARE_MAX_BYTES:
+            return jsonify({"error": f"File exceeds 5 GB limit ({human_size(declared_size)})"}), 413
+        if not upload_id: return jsonify({"error": "Missing upload_id"}), 400
+        chunk_data = request.files.get("chunk")
+        if not chunk_data: return jsonify({"error": "No chunk data"}), 400
+        chunk_dir = os.path.join("/tmp/share_chunks", upload_id)
+        os.makedirs(chunk_dir, exist_ok=True)
+        chunk_data.save(os.path.join(chunk_dir, f"chunk_{chunk_index:06d}"))
+        received = len([f for f in os.listdir(chunk_dir) if f.startswith("chunk_")])
+        if received < total_chunks:
+            return jsonify({"status": "chunk_received", "received": received, "total": total_chunks})
+        safe_name = secure_filename(original_filename) or "file"
+        tmp_plain = os.path.join("/tmp/share_chunks", f"{upload_id}_plain")
+        assemble_chunks(chunk_dir, tmp_plain)
+        fernet_key = Fernet.generate_key()
+        fernet    = Fernet(fernet_key)
+        key_b64   = b64lib.urlsafe_b64encode(fernet_key).decode()
+        enc_name  = fernet.encrypt(safe_name.encode()).decode()
+        token     = uuid.uuid4().hex
+        share_dir = os.path.join(SHARE_FOLDER, token)
+        os.makedirs(share_dir, exist_ok=True)
+        enc_path  = os.path.join(share_dir, "f")
+        with open(tmp_plain, "rb") as src, open(enc_path, "wb") as dst:
+            while True:
+                block = src.read(ENC_CHUNK)
+                if not block: break
+                enc_block = fernet.encrypt(block)
+                dst.write(len(enc_block).to_bytes(4, "big") + enc_block)
+        sz = os.path.getsize(tmp_plain)
+        secure_delete(tmp_plain)
+        expires_at = (time.time() + expiry_hours * 3600) if not one_time else None
+        meta = {"n": enc_name, "s": sz, "x": expires_at, "o": one_time}
+        with open(os.path.join(share_dir, "m"), "w") as f: json.dump(meta, f)
+        return jsonify({"status": "complete", "token": token, "key": key_b64,
+                        "size_human": human_size(sz), "expiry_hours": expiry_hours, "one_time": one_time})
+    except Exception:
+        logger.error("share_upload error", exc_info=True)
+        return jsonify({"error": "Upload failed"}), 500
+
+@app.route("/get/<token>")
+def share_page(token):
+    key_b64   = request.args.get("k", "")
+    share_dir = os.path.join(SHARE_FOLDER, token)
+    meta_path = os.path.join(share_dir, "m")
+    if not os.path.exists(meta_path):
+        return render_template("gone.html", reason="notfound"), 404
+    with open(meta_path) as f: meta = json.load(f)
+    expires_at = meta.get("x")
+    if expires_at and time.time() > expires_at:
+        secure_delete(share_dir)
+        return render_template("gone.html", reason="expired"), 410
+    filename_display = "file"
+    if key_b64:
+        try:
+            raw_key = b64lib.urlsafe_b64decode(key_b64.encode())
+            fernet  = Fernet(raw_key)
+            filename_display = fernet.decrypt(meta["n"].encode()).decode()
+        except: pass
+    expires_dt = datetime.fromtimestamp(expires_at).strftime("%Y-%m-%d %H:%M") if expires_at else None
+    with download_lock:
+        busy = bool(active_download)
+        if busy:
+            ad = list(active_download.values())[0]
+            remaining = max(0, ad["total_size"] - ad["bytes_sent"])
+            eta_secs  = int((remaining / SHARE_RATE_BYTES) * 1.05) + 10
+            eta_mins  = max(1, round(eta_secs / 60))
+        else:
+            eta_mins = None
+    return render_template("share.html", meta=meta, busy=busy, eta_mins=eta_mins,
+                           human_size=human_size, expires_dt=expires_dt,
+                           filename_display=filename_display, token=token, key_param=key_b64)
+
+@app.route("/get/<token>/download")
+def share_download(token):
+    key_b64   = request.args.get("k", "")
+    share_dir = os.path.join(SHARE_FOLDER, token)
+    meta_path = os.path.join(share_dir, "m")
+    if not os.path.exists(meta_path): return "File not found or already downloaded.", 404
+    with open(meta_path) as f: meta = json.load(f)
+    expires_at = meta.get("x")
+    if expires_at and time.time() > expires_at:
+        secure_delete(share_dir)
+        return "This link has expired.", 410
+    if not key_b64: return "Missing key.", 400
+    try:
+        raw_key  = b64lib.urlsafe_b64decode(key_b64.encode())
+        fernet   = Fernet(raw_key)
+        filename = fernet.decrypt(meta["n"].encode()).decode()
+    except: return "Invalid key.", 400
+    enc_path = os.path.join(share_dir, "f")
+    if not os.path.exists(enc_path): return "File not found.", 404
+    with download_lock:
+        if active_download:
+            ad = list(active_download.values())[0]
+            remaining = max(0, ad["total_size"] - ad["bytes_sent"])
+            eta_secs  = int((remaining / SHARE_RATE_BYTES) * 1.05) + 10
+            eta_mins  = max(1, round(eta_secs / 60))
+            return jsonify({"busy": True, "eta_mins": eta_mins,
+                "message": f"Another download is in progress. Try again in about {eta_mins} minute(s)."}), 503
+        dl_id = token
+        active_download[dl_id] = {"start_time": time.time(), "bytes_sent": 0, "total_size": meta["s"]}
+    def generate():
+        try:
+            with open(enc_path, "rb") as fh:
+                while True:
+                    size_bytes = fh.read(4)
+                    if not size_bytes: break
+                    block_size = int.from_bytes(size_bytes, "big")
+                    enc_block  = fh.read(block_size)
+                    if not enc_block: break
+                    chunk_start = time.time()
+                    data = fernet.decrypt(enc_block)
+                    yield data
+                    with download_lock:
+                        if dl_id in active_download:
+                            active_download[dl_id]["bytes_sent"] += len(data)
+                    expected = len(data) / SHARE_RATE_BYTES
+                    elapsed  = time.time() - chunk_start
+                    if expected - elapsed > 0: time.sleep(expected - elapsed)
+        finally:
+            with download_lock: active_download.pop(dl_id, None)
+            secure_delete(share_dir)
+    return Response(stream_with_context(generate()),
+        mimetype="application/octet-stream",
+        headers={
+            "Content-Disposition": "attachment; filename=" + chr(34) + filename + chr(34),
+            "Content-Length": str(meta["s"]),
+            "X-Accel-Buffering": "no"
+        }
+    )
+
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "upload_folder": UPLOAD_FOLDER})
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=False)

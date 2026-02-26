@@ -1,0 +1,13 @@
+services:
+  fileshare:
+    build: .
+    restart: unless-stopped
+    volumes:
+      - ./uploads:/uploads
+    environment:
+      - UPLOAD_FOLDER=/uploads
+      - CHOWN_UID=-1
+      - CHOWN_GID=-1
+    # Uncomment to expose port for nginx reverse proxy:
+    # ports:
+    #   - "5000:5000"
