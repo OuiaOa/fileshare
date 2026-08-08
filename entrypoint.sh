@@ -6,9 +6,19 @@ echo "  FileShare - Starting..."
 echo "================================================"
 
 echo "[1/2] Starting web server on port 5000..."
+# --workers MUST stay 1: the single-active-download throttle (download_lock /
+# active_download in app.py) is a plain in-memory Lock + dict, which is scoped to
+# one process. Each gunicorn worker is a separate process with its own copy, so
+# --workers 4 (the previous setting) let up to 4 downloads run concurrently in
+# production - one per worker - each independently rate-limited to
+# SHARE_RATE_BYTES, which could add up to 4x the intended bandwidth cap on a
+# connection this tool is built to protect (it's served through a Cloudflare
+# Tunnel, i.e. no public IP - a home/residential upload link). --threads 4 still
+# gives real concurrency for everything that ISN'T subject to that lock (chunk
+# uploads, page loads, health checks).
 gunicorn app:app \
   --bind 0.0.0.0:5000 \
-  --workers 4 \
+  --workers 1 \
   --worker-class gthread \
   --threads 4 \
   --timeout 3600 \

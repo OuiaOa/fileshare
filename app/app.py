@@ -1,4 +1,4 @@
-import os, json, shutil, threading, time, uuid, zipfile
+import os, json, shutil, threading, time, uuid, zipfile, io
 import base64 as b64lib
 from pathlib import Path
 from datetime import datetime
@@ -329,6 +329,16 @@ def share_download(token):
 
 @app.route("/get/<token>/file/<path:filename>")
 def share_download_file(token, filename):
+    """Download one file out of a share. For a multi-file share the encrypted blob is
+    a ZIP_STORED archive and this extracts one member; for a single-file share the
+    blob IS the file (never zipped) - that case used to be sent through zipfile
+    unconditionally and crashed with BadZipFile every time this route was hit for a
+    single-file share. A bad member name in a real multi-file archive crashed the
+    same way with an uncaught KeyError. Both are now handled. This route also
+    previously bypassed the app's single-concurrent-download lock and bandwidth
+    throttle entirely (unlike /download) and sent no Content-Length - fixed below to
+    match the same pattern /download uses.
+    """
     key_b64   = request.args.get("k", "")
     share_dir = os.path.join(SHARE_FOLDER, token)
     meta_path = os.path.join(share_dir, "m")
@@ -349,9 +359,75 @@ def share_download_file(token, filename):
     enc_path = os.path.join(share_dir, "f")
     if not os.path.exists(enc_path):
         return render_template("gone.html", reason="notfound"), 404
-    import io as _io
-    def gen_single_file():
-        buf = _io.BytesIO()
+
+    with download_lock:
+        if active_download:
+            ad = list(active_download.values())[0]
+            remaining = max(0, ad["total_size"] - ad["bytes_sent"])
+            eta_secs  = int((remaining / SHARE_RATE_BYTES) * 1.05) + 10
+            eta_mins  = max(1, round(eta_secs / 60))
+            return jsonify({"busy": True, "eta_mins": eta_mins,
+                "message": f"Another download is in progress. Try again in about {eta_mins} minute(s)."}), 503
+        dl_id = token + ":" + filename
+        # meta["s"] is a placeholder estimate for the busy-ETA of a request that
+        # arrives in the brief window before the real (per-member) size is known.
+        active_download[dl_id] = {"start_time": time.time(), "bytes_sent": 0, "total_size": meta["s"]}
+
+    def cleanup():
+        with download_lock: active_download.pop(dl_id, None)
+
+    file_count = meta.get("c", 1)
+    if file_count <= 1:
+        # Not a zip archive - the share itself IS the single file. Serve it
+        # directly, streaming block-by-block exactly like /download does, rather
+        # than handing it to zipfile (which is what crashed unconditionally here).
+        try:
+            actual_name = fernet.decrypt(meta["n"].encode()).decode()
+        except Exception:
+            cleanup()
+            return "Invalid key", 400
+        if filename != actual_name:
+            cleanup()
+            return render_template("gone.html", reason="notfound"), 404
+        total_size = meta["s"]
+        active_download[dl_id]["total_size"] = total_size
+        def generate():
+            try:
+                with open(enc_path, "rb") as fh:
+                    while True:
+                        size_bytes = fh.read(4)
+                        if not size_bytes: break
+                        block_size = int.from_bytes(size_bytes, "big")
+                        enc_block  = fh.read(block_size)
+                        if not enc_block: break
+                        chunk_start = time.time()
+                        data = fernet.decrypt(enc_block)
+                        yield data
+                        with download_lock:
+                            if dl_id in active_download:
+                                active_download[dl_id]["bytes_sent"] += len(data)
+                        expected = len(data) / SHARE_RATE_BYTES
+                        elapsed  = time.time() - chunk_start
+                        if expected - elapsed > 0: time.sleep(expected - elapsed)
+            finally:
+                cleanup()
+        safe_name = os.path.basename(actual_name)
+        return Response(stream_with_context(generate()),
+            mimetype="application/octet-stream",
+            headers={
+                "Content-Disposition": "attachment; filename=" + chr(34) + safe_name + chr(34),
+                "Content-Length": str(total_size),
+                "X-Accel-Buffering": "no",
+            }
+        )
+
+    # Multi-file share: the blob is an encrypted ZIP_STORED archive. The custom
+    # block encryption format has no random access, so finding one member and its
+    # size unavoidably means decrypting the whole archive first - bounded by
+    # SHARE_MAX_BYTES. (A storage format with random access would remove this, but
+    # that's a bigger change than a bug fix.)
+    try:
+        buf = io.BytesIO()
         with open(enc_path, "rb") as ef:
             while True:
                 lb = ef.read(4)
@@ -361,16 +437,44 @@ def share_download_file(token, filename):
                 if not enc_block: break
                 buf.write(fernet.decrypt(enc_block))
         buf.seek(0)
-        with zipfile.ZipFile(buf, "r") as zf:
+        zf = zipfile.ZipFile(buf, "r")
+        info = zf.getinfo(filename)  # KeyError if this member isn't in the archive
+    except KeyError:
+        cleanup()
+        return render_template("gone.html", reason="notfound"), 404
+    except Exception:
+        cleanup()
+        logger.error("share_download_file decrypt/zip error", exc_info=True)
+        return "Invalid key", 400
+
+    total_size = info.file_size
+    active_download[dl_id]["total_size"] = total_size
+
+    def generate():
+        try:
             with zf.open(filename) as zf_file:
                 while True:
-                    chunk = zf_file.read(65536)
-                    if not chunk: break
-                    yield chunk
+                    chunk_start = time.time()
+                    data = zf_file.read(STREAM_CHUNK)
+                    if not data: break
+                    yield data
+                    with download_lock:
+                        if dl_id in active_download:
+                            active_download[dl_id]["bytes_sent"] += len(data)
+                    expected = len(data) / SHARE_RATE_BYTES
+                    elapsed  = time.time() - chunk_start
+                    if expected - elapsed > 0: time.sleep(expected - elapsed)
+        finally:
+            zf.close()
+            cleanup()
     safe_name = os.path.basename(filename)
-    return Response(stream_with_context(gen_single_file()),
+    return Response(stream_with_context(generate()),
         mimetype="application/octet-stream",
-        headers={"Content-Disposition": "attachment; filename=" + chr(34) + safe_name + chr(34)}
+        headers={
+            "Content-Disposition": "attachment; filename=" + chr(34) + safe_name + chr(34),
+            "Content-Length": str(total_size),
+            "X-Accel-Buffering": "no",
+        }
     )
 
 
